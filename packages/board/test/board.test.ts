@@ -425,6 +425,32 @@ describe('events', () => {
     expect(body.events[0].message.text).toBe('two')
   })
 
+  // A wait in seconds can come back from milliseconds with floating-point error: 1.001 s is 1000.9999999999999 ms.
+  it.each([0.0015, 1.001])('long-polls for a wait of %s seconds, which is no whole number of milliseconds', async (wait) => {
+    const { fetch } = testBoard()
+    const julian = caller(fetch, await personToken())
+    const { cursor } = (await julian('GET', '/events?channel=x')).body
+
+    const { status, body } = await julian('GET', `/events?channel=x&after=${cursor}&wait=${wait}`)
+    expect(status).toBe(200)
+    expect(body).toEqual({ events: [], cursor })
+  })
+
+  it('keeps a quiet stream open until its deadline', async () => {
+    // A frozen clock makes the stream's first wait exactly 1001 ms, which it asks the feed for as 1.001 seconds.
+    const { fetch } = testBoard({ streamMaxMs: 1001 })
+    const token = await personToken()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const response = await fetch(new Request(`${BOARD_URL}/events?channel=x`, { headers: { authorization: `Bearer ${token}`, accept: 'text/event-stream' } }))
+      const started = performance.now()
+      expect(await response.text()).toContain(': connected')
+      expect(performance.now() - started).toBeGreaterThanOrEqual(900)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('delivers label changes to subscribers whose view a message enters or leaves', async () => {
     const { fetch } = testBoard()
     const julian = caller(fetch, await personToken())
