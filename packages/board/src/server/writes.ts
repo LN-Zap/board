@@ -5,7 +5,7 @@ import { actorsReducer, channelsReducer } from '../contract/reducers.ts'
 import { foldMessages, type Actor, type ActorsState, type Channel, type Message, type MessagesState, type Task } from '../contract/folds.ts'
 import { own } from '../contract/own.ts'
 import { EDITED_HOLD, type Attachment, type Author, type Labels } from '../contract/schemas.ts'
-import { platformProfile } from '../contract/profiles.ts'
+import { actorParts, HANDLE_MAX, platformProfile, typableHandle } from '../contract/profiles.ts'
 import { wroteAs, type Granted } from './auth.ts'
 import { authorize, FULL_ACCESS, type Access, type Permission, type Proof } from './access.ts'
 import { actorSeen, ownedActor } from './actors.ts'
@@ -51,18 +51,36 @@ export function seenFor(identity: Identity, actors: ActorsState) {
 }
 
 /**
- * The `actor.seen` of each platform user an import's text mentions that the board hasn't met: who
- * they are, as the import names them. One it knows keeps its record, which their own writes keep
- * current: a mention only introduces.
+ * The `actor.seen` of each platform user an import's text mentions that the board hasn't met, or
+ * knows by their platform ID alone: who they are, as the import names them. One it knows by name
+ * or handle keeps its record, which their own writes keep current: a mention only introduces.
  */
 function metBy(introduces: readonly Actor[] | undefined, actors: ActorsState, author: string) {
   const met = new Set([author])
   return (introduces ?? []).flatMap((actor) => {
-    if (met.has(actor.id) || own(actors.byId, actor.id)) return []
+    const known = own(actors.byId, actor.id)
+    if (met.has(actor.id) || (known && !unnamed(known))) return []
     met.add(actor.id)
-    const seen = actorSeen(actor, actors)
+    // A person an import of theirs linked them to stays: a mention never says one.
+    const seen = actorSeen(known?.person && !actor.person ? { ...actor, person: known.person } : actor, actors)
     return seen ? [seen] : []
   })
+}
+
+/**
+ * Whether the board knows a platform user by their ID there alone, as a mention the platform
+ * couldn't say more of introduced them: named by that ID, whole or its last part (`U0456` or
+ * `T_EU:U0456` of `slack-eu:T_EU:U0456`), with that ID as their handle, as the board's own sync
+ * keeps it (`U0456`) or as an import's makes it typable under its principal (`support/u0456`, cut
+ * short at `HANDLE_MAX`). One with a handle of its own is known, whatever its name.
+ */
+function unnamed(actor: Actor): boolean {
+  const user = platformProfile(actorParts(actor.id).profile ?? actor.id)?.user
+  if (user === undefined) return false
+  if (actor.name !== user && actor.name !== user.slice(user.lastIndexOf(':') + 1)) return false
+  const part = actor.handle.slice(actor.handle.lastIndexOf('/') + 1)
+  const typed = typableHandle(actor.name, actor.name)
+  return part === actor.name || part === typed || (Array.from(actor.handle).length === HANDLE_MAX && part !== '' && typed.startsWith(part))
 }
 
 /**

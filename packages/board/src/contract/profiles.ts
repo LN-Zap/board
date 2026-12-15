@@ -34,7 +34,7 @@ function trimmed(value: string): string {
 }
 
 /** The most characters a handle the board stores has (`Handle` in `schemas.ts`). */
-const HANDLE_MAX = 128
+export const HANDLE_MAX = 128
 
 /**
  * `<principal>/<part>`, at most `HANDLE_MAX` characters: a part too long is cut on whole characters,
