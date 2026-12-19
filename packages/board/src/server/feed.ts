@@ -646,7 +646,8 @@ export async function pollFeed(
   }
   if (events.length > 0 || backlog.length === PAGE || waitMs <= 0) return { events, cursor }
 
-  const timeout = AbortSignal.timeout(waitMs)
+  // A wait in seconds can leave a fraction of a millisecond here, and Node takes only whole ones.
+  const timeout = AbortSignal.timeout(Math.floor(waitMs))
   const until = AbortSignal.any([signal, timeout])
   const iterator = options.session.stream({ startAfter: cursor })[Symbol.asyncIterator]()
   try {

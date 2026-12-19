@@ -1120,11 +1120,14 @@ export class SlackProvider extends ChatSyncProvider<SlackEvent> {
       // Slack unfurls a message link a moment later, as a `message_changed` that keeps the text, and
       // sends another when whoever posted the link takes its preview away.
       // Chat SDK drops those (nothing it shows changed), so they come here.
-      intercept(key, _headers, body): ReceivedEvent[] {
+      intercept(key, headers, body): ReceivedEvent[] {
         let event: { type?: string; subtype?: string; channel?: string; event_ts?: string; message?: SlackMessage & { thread_ts?: string; attachments?: SlackAttachment[] }; previous_message?: { text?: string; attachments?: SlackAttachment[] } } | undefined
         let team: string | undefined
         try {
-          const envelope = JSON.parse(body) as { event?: typeof event; team_id?: unknown }
+          type Envelope = { event?: typeof event; team_id?: unknown }
+          const parsed = JSON.parse(body) as Envelope & { body?: Envelope }
+          // A Socket Mode listener forwards Slack's envelope inside its own, as the adapter reads it.
+          const envelope = headers.get('x-slack-socket-token') ? (parsed.body ?? {}) : parsed
           event = envelope.event
           if (typeof envelope.team_id === 'string') team = envelope.team_id
         } catch {
