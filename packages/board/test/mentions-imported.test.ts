@@ -7,7 +7,7 @@ import { channels } from '../src/sync/fn.ts'
 import { BOARD_URL, caller, deploymentToken, personToken, testBoard } from './harness.ts'
 
 type Kept = { id: string; text: string; by: { actor: string } }
-type Known = { id: string; handle: string; name: string; kind: string; platform?: string }
+type Known = { id: string; handle: string; name: string; kind: string; platform?: string; person?: string }
 
 const read = async (call: ReturnType<typeof caller>, channel: string) => (await call('GET', `/messages?channel=${channel}`)).body.messages as Kept[]
 const actors = async (call: ReturnType<typeof caller>) => (await call('GET', '/actors')).body.actors as Known[]
@@ -94,6 +94,22 @@ describe("a mention that comes in from Slack, on the board's own sync", () => {
     expect((await actors(julian)).find((actor) => actor.id === 'slack-eu:user:U_GRACE')).toMatchObject({ handle: 'grace', name: 'Grace Hopper' })
   })
 
+  it('names someone it met by their ID alone once Slack can say who they are', async () => {
+    const { board, says } = mirrored()
+    const julian = await julianOn(board.fetch)
+    const grace = async () => (await actors(julian)).find((actor) => actor.id === GRACE.id)
+    const known = USERS.U_GRACE!
+    delete USERS.U_GRACE
+    try {
+      await says('U_ADA', '500.1', 'cc <@U_GRACE>')
+      await vi.waitFor(async () => expect(await grace()).toMatchObject({ handle: 'U_GRACE', name: 'U_GRACE' }))
+    } finally {
+      USERS.U_GRACE = known
+    }
+    await says('U_ADA', '500.2', 'cc <@U_GRACE> again')
+    await vi.waitFor(async () => expect(await grace()).toMatchObject({ handle: 'grace', name: 'Grace Hopper' }))
+  })
+
   it('names every user a message mentions under its key, and meets the first fifty', async () => {
     const { board, says } = mirrored('slack-eu')
     const julian = await julianOn(board.fetch)
@@ -169,6 +185,58 @@ describe('a mention that comes in through a sync elsewhere', () => {
     expect((await support('POST', '/sync/imports', { op: 'post', author: GRACE, from: 'slack', channel: 'firehose', text: 'here' })).status).toBe(200)
     expect((await support('POST', '/sync/imports', imported('cc @[slack:user:U_GRACE]', [{ ...GRACE, handle: 'someone', name: 'Someone Else' }]))).status).toBe(200)
     expect((await actors(julian)).find((actor) => actor.id === `${SUPPORT}+slack:user:U_GRACE`)).toMatchObject({ handle: 'support/grace', name: 'Grace Hopper' })
+  })
+
+  it('names someone it met by their ID alone once a mention can, and keeps that name', async () => {
+    const { support, julian } = await team()
+    const grace = async () => (await actors(julian)).find((actor) => actor.id === `${SUPPORT}+slack:user:U_GRACE`)
+    // Slack couldn't say who he was: the mention names him by his ID.
+    const unnamed = { ...GRACE, handle: 'U_GRACE', name: 'U_GRACE' }
+    expect((await support('POST', '/sync/imports', imported('cc @[slack:user:U_GRACE]', [unnamed]))).status).toBe(200)
+    expect(await grace()).toMatchObject({ handle: 'support/u_grace', name: 'U_GRACE' })
+
+    expect((await support('POST', '/sync/imports', imported('cc @[slack:user:U_GRACE] again', [GRACE]))).status).toBe(200)
+    expect(await grace()).toMatchObject({ handle: 'support/grace', name: 'Grace Hopper' })
+
+    expect((await support('POST', '/sync/imports', imported('cc @[slack:user:U_GRACE] once more', [unnamed]))).status).toBe(200)
+    expect(await grace()).toMatchObject({ handle: 'support/grace', name: 'Grace Hopper' })
+  })
+
+  it('keeps the person an import linked someone known by their ID alone to, as a mention names them', async () => {
+    const { support, julian } = await team()
+    const unnamed = { ...GRACE, handle: 'U_GRACE', name: 'U_GRACE' }
+    expect((await support('POST', '/sync/imports', { op: 'post', author: { ...unnamed, person: 'vercel:user:u_grace' }, from: 'slack', channel: 'firehose', text: 'here' })).status).toBe(200)
+    expect((await support('POST', '/sync/imports', imported('cc @[slack:user:U_GRACE]', [GRACE]))).status).toBe(200)
+    const grace = (await actors(julian)).find((actor) => actor.id === `${SUPPORT}+slack:user:U_GRACE`)
+    expect(grace).toMatchObject({ handle: 'support/grace', name: 'Grace Hopper', person: 'vercel:user:u_grace' })
+  })
+
+  it('keeps the handle of someone known by one, whatever their name', async () => {
+    const { support, julian } = await team()
+    expect((await support('POST', '/sync/imports', { op: 'post', author: { ...GRACE, name: 'U_GRACE' }, from: 'slack', channel: 'firehose', text: 'here' })).status).toBe(200)
+    expect((await support('POST', '/sync/imports', imported('cc @[slack:user:U_GRACE]', [{ ...GRACE, handle: 'U_GRACE', name: 'U_GRACE' }]))).status).toBe(200)
+    expect((await actors(julian)).find((actor) => actor.id === `${SUPPORT}+slack:user:U_GRACE`)).toMatchObject({ handle: 'support/grace', name: 'U_GRACE' })
+  })
+
+  it('names someone met by a whole platform ID with parts once a mention can', async () => {
+    const { support, julian } = await team()
+    const id = 'slack:T_EU:U_GRACE'
+    const grace = async () => (await actors(julian)).find((actor) => actor.id === `${SUPPORT}+${id}`)
+    expect((await support('POST', '/sync/imports', imported('cc @[slack:T_EU:U_GRACE]', [{ ...GRACE, id, handle: 'T_EU:U_GRACE', name: 'T_EU:U_GRACE' }]))).status).toBe(200)
+    expect(await grace()).toMatchObject({ handle: 'support/t_eu-u_grace', name: 'T_EU:U_GRACE' })
+    expect((await support('POST', '/sync/imports', imported('cc @[slack:T_EU:U_GRACE] again', [{ ...GRACE, id }]))).status).toBe(200)
+    expect(await grace()).toMatchObject({ handle: 'support/grace', name: 'Grace Hopper' })
+  })
+
+  it('names someone met by a platform ID too long for a whole handle once a mention can', async () => {
+    const { support, julian } = await team()
+    const user = `T_EU:${'U'.repeat(117)}`
+    const id = `slack:${user}`
+    const grace = async () => (await actors(julian)).find((actor) => actor.id === `${SUPPORT}+${id}`)
+    expect((await support('POST', '/sync/imports', imported(`cc @[${id}]`, [{ ...GRACE, id, handle: user, name: user }]))).status).toBe(200)
+    expect((await grace())?.handle).toHaveLength(128)
+    expect((await support('POST', '/sync/imports', imported(`cc @[${id}] again`, [{ ...GRACE, id }]))).status).toBe(200)
+    expect(await grace()).toMatchObject({ handle: 'support/grace', name: 'Grace Hopper' })
   })
 
   it('keeps a mention as it came where the name the board gives it would outgrow a message, and still meets them', async () => {
